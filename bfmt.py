@@ -240,8 +240,8 @@ class bfmt(Theory):
         # Power-law relation (spk_fb_model = 1): fb_a is a baryon
         # fraction at the pivot mass, fb_pow a mild slope. These boxes
         # are deliberately loose; the hard guard is pyspk's own
-        # calibration limit on the resulting fb(M, z), which raises and
-        # falls back to unity for that redshift.
+        # calibration limit on the resulting fb(M, z), which can reject
+        # the sample.
         self.fb_a_min, self.fb_a_max = 0.0, 1.0
         self.fb_pow_min, self.fb_pow_max = -2.0, 2.0
 
@@ -385,9 +385,7 @@ class bfmt(Theory):
 
         Fetches cosmological parameters from the provider, retrieves baryon
         model parameters from the sampler, and computes S(k,z) for all
-        requested (k, z) pairs. Handles multiple baryon models (selector via
-        self.baryon_model) and implements comprehensive error handling with
-        graceful degradation (returns unity suppression on error).
+        requested (k, z) pairs. The selector is self.baryon_model.
 
         Args:
             state (dict): Cobaya state dictionary where results are stored.
@@ -397,11 +395,11 @@ class bfmt(Theory):
                 Expected keys: "alpha_spk", "beta_spk", "gamma_spk"
 
         Returns:
-            None: Results stored in state["baryon_suppression"]
+            None: Results stored in state["baryon_suppression"].
+            False: Reject a sample when a feedback model signals rejection.
 
         Notes:
-            - Returns unity suppression (graceful degradation) on any error
-            - Applies calibration masking: z outside [0.125, 3.0] or k < 8.73e-3 h/Mpc
+            - Applies the SP(k) redshift limits and low-k calibration mask.
             - Validates parameters against 3-sigma bounds before calling pyspk
             - Uses log-space interpolation to avoid numerical issues
         """
@@ -504,7 +502,7 @@ class bfmt(Theory):
 
     def _reject_sample(self, msg):
         """
-        Log a parameter/box violation loudly and signal sample rejection.
+        Log an invalid model evaluation and signal sample rejection.
 
         Returns None, which calculate() converts into `return False` — the
         cobaya mechanism for rejecting the point (-inf posterior) without
@@ -531,7 +529,7 @@ class bfmt(Theory):
 
         Returns:
             dict: {z_val: suppression_array} for each requested redshift.
-                  Returns unity suppression dict on any error.
+            None: Reject invalid parameters or failed evaluation or interpolation.
         """
         try:
             # 1. Fetch the sampled fb - M_halo relation parameters and
@@ -664,30 +662,19 @@ class bfmt(Theory):
                         **spk_kwargs,
                     )
 
-                except Exception as e:
-                    self.log.error(
-                        "SPk model failed at z=%.3f: %s; "
-                        "using unity suppression for this redshift",
-                        z_val,
-                        str(e),
+                except Exception as error:
+                    return self._reject_sample(
+                        f"SPk model failed at z={z_eval:.3f}: {error}",
                     )
-                    suppression_dict[z_val] = np.ones_like(k_arr)
-                    continue
 
-                # Defensive check: verify pyspk output is valid (no NaN/Inf)
-                if not np.all(np.isfinite(k_spk)) or not np.all(np.isfinite(sup_spk)):
-                    n_bad_k = np.sum(~np.isfinite(k_spk))
-                    n_bad_sup = np.sum(~np.isfinite(sup_spk))
-                    self.log.error(
-                        "SPk returned non-finite values at z=%.3f: "
-                        "%d bad k-values, %d bad suppression values; "
-                        "using unity suppression for this redshift",
-                        z_val,
-                        n_bad_k,
-                        n_bad_sup,
+                # pyspk marks baryon fractions outside its fitting limits with NaN.
+                n_bad_k = np.count_nonzero(~np.isfinite(k_spk))
+                n_bad_sup = np.count_nonzero(~np.isfinite(sup_spk))
+                if n_bad_k or n_bad_sup:
+                    return self._reject_sample(
+                        f"SPk returned non-finite values at z={z_eval:.3f}: "
+                        f"{n_bad_k} bad k-values, {n_bad_sup} bad suppression values",
                     )
-                    suppression_dict[z_val] = np.ones_like(k_arr)
-                    continue
 
                 # Log suppression range for diagnostics
                 self.log.debug(
@@ -726,15 +713,10 @@ class bfmt(Theory):
                     # JVR NOTE: k_arr is in 1/Mpc but SP(k) assumes h/Mpc units so here we must convert requested_k to h/Mpc
                     sup_interp = np.exp(interp_spk(np.log10(k_arr) - np.log10(h)))
 
-                except Exception as e:
-                    self.log.error(
-                        "Interpolation failed at z=%.3f: %s; "
-                        "using unity suppression for this redshift",
-                        z_val,
-                        str(e),
+                except Exception as error:
+                    return self._reject_sample(
+                        f"SPk interpolation failed at z={z_val:.3f}: {error}",
                     )
-                    suppression_dict[z_val] = np.ones_like(k_arr)
-                    continue
 
                 # 6. Apply calibration masking: suppress effect outside calibration ranges
                 # For k < 8.73e-3 h/Mpc, set suppression to 1 (outside calib; Kunhao's choice)
@@ -742,17 +724,12 @@ class bfmt(Theory):
                 # JVR NOTE: also keep the units in mind here
                 sup_interp[k_arr < h*self.k_min_calib] = 1.0
 
-                # Defensive check: verify interpolated suppression is physically reasonable
-                if not np.all(np.isfinite(sup_interp)):
-                    n_bad = np.sum(~np.isfinite(sup_interp))
-                    self.log.error(
-                        "Interpolation produced %d non-finite values at z=%.3f; "
-                        "using unity suppression for this redshift",
-                        n_bad,
-                        z_val,
+                n_bad = np.count_nonzero(~np.isfinite(sup_interp))
+                if n_bad:
+                    return self._reject_sample(
+                        f"SPk interpolation produced {n_bad} non-finite values "
+                        f"at z={z_val:.3f}",
                     )
-                    suppression_dict[z_val] = np.ones_like(k_arr)
-                    continue
 
                 # Sanity check: warn if suppression is wildly unphysical
                 # (e.g., S < 0 or S > 2, which would indicate serious problems)
@@ -784,14 +761,9 @@ class bfmt(Theory):
             )
             return suppression_dict
 
-        except Exception as e:
-            # Catch-all: any other uncaught exception → graceful degradation
-            self.log.error(
-                "Uncaught exception in SPk calculation: %s; "
-                "returning unity suppression",
-                str(e),
-            )
-            return self._unity_suppression(z_arr, k_arr)
+        except Exception as error:
+            self.log.error("Unexpected SPk calculation error: %s", error)
+            raise
 
     def _calculate_bcemu(self, params_values_dict, z_arr, k_arr):
         try:

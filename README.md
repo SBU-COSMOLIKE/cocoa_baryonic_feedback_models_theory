@@ -112,8 +112,11 @@ set explicitly. For a dark-matter-only comparison, set
 >    ranges the theory block returns unity suppression, $S = 1$ (no feedback); the key
 >    `above_zmax: constant` instead clamps $S$ to its value at the model's zmax. Below
 >    the SP(k) floor, the suppression is clamped to its value at $z = 0.125$.
-> 2. Sampled parameters outside the validation bounds reject the sample ($-\infty$
->    posterior) and print a warning naming the parameter; the run continues.
+> 2. A sample outside the parameter bounds gives a $`-\infty`$ posterior
+>    and a warning. SP(k) also rejects a sample if its halo baryon fraction
+>    falls outside the fitted range or its suppression cannot be interpolated.
+>    These checks apply to the resulting factors even when individual
+>    parameters are inside their priors.
 > 3. BACCOemu additionally enforces its cosmology training box
 >    (`omega_baryon` $\in [0.04, 0.06]$, `omega_cold` $\in [0.23, 0.40]$,
 >    `sigma8_cold` $\in [0.73, 0.90]$); violations reject the sample the same way.
