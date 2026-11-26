@@ -259,8 +259,8 @@ class bfmt(Theory):
         self.thej_min, self.thej_max = 2.0, 8.0
         self.gamma_min_bcemu, self.gamma_max_bcemu = 1.0, 4.0
         self.delta_min, self.delta_max = 3.0, 11.0
-        self.eta_min, self.eta_max = 0.05, 4.0
-        self.deta_min, self.deta_max = 0.05, 4.0
+        self.eta_min, self.eta_max = 0.05, 0.40
+        self.deta_min, self.deta_max = 0.05, 0.40
 
         # Parameter validation bounds for Flamingo (based on Schaller+ 2025 and reasonable extensions)
         self.fgas_sigma_min, self.fgas_sigma_max = -10.0, 4.0
@@ -304,7 +304,13 @@ class bfmt(Theory):
                 - "omegam": Matter density (for cosmology)
                 - "omegab": Baryon density (for BCEmu)
         """
-        return ["H0", "omegam", "omegab"]
+        requirements = ["H0", "omegam", "omegab"]
+        if self.baryon_model == 4:
+            # BACCO uses these inputs to compute the cold-component spectrum
+            # normalization and cosmological response. Cobaya needs them in
+            # the dependency list to refresh S(k,z) when they change.
+            requirements.extend(["As", "ns", "mnu", "w", "wa"])
+        return requirements
 
     def must_provide(self, **requirements):
         """
@@ -835,12 +841,12 @@ class bfmt(Theory):
                     f"BCEmu parameter delta_bcemu={delta_bcemu:.4f} outside valid range "
                     f"[{self.delta_min:.4f}, {self.delta_max:.4f}]",
                 )
-            if not (self.eta_min < eta_bcemu < self.eta_max):
+            if not (self.eta_min <= eta_bcemu <= self.eta_max):
                 return self._reject_sample(
                     f"BCEmu parameter eta_bcemu={eta_bcemu:.4f} outside valid range "
                     f"[{self.eta_min:.4f}, {self.eta_max:.4f}]",
                 )
-            if not (self.deta_min < deta_bcemu < self.deta_max):
+            if not (self.deta_min <= deta_bcemu <= self.deta_max):
                 return self._reject_sample(
                     f"BCEmu parameter deta_bcemu={deta_bcemu:.4f} outside valid range "
                     f"[{self.deta_min:.4f}, {self.deta_max:.4f}]",
@@ -860,10 +866,15 @@ class bfmt(Theory):
             # cosmology dependence is the baryon fraction fb = Ob/Om, which
             # BCemu exposes as a per-call update
             bfcemu = self.bcemulator
-            bfcemu.update_cosmology(
-                self.provider.get_param("omegab"),
-                self.provider.get_param("omegam"),
-            )
+            omegab = self.provider.get_param("omegab")
+            omegam = self.provider.get_param("omegam")
+            fb = omegab / omegam
+            # Match the inclusive bounds in BCemu's BCM_7param.check_range.
+            if not (0.10 <= fb <= 0.25):
+                return self._reject_sample(
+                    f"BCEmu baryon fraction {fb:.5g} outside [0.10, 0.25]",
+                )
+            bfcemu.update_cosmology(omegab, omegam)
             # Training-set k range (h/Mpc), read from the emulator itself so
             # BCEmu is never asked to extrapolate outside its training set
             kmin_bcemu = float(np.min(bfcemu.ks0))
@@ -912,6 +923,10 @@ class bfmt(Theory):
 
                     suppression_dict[z_val] = sup_interp
 
+                except AssertionError as error:
+                    return self._reject_sample(
+                        f"BCEmu training-box violation at z={z_val:.3f}: {error}",
+                    )
                 except Exception as e:
                     self.log.error(
                         "BCEmu model failed at z=%.3f: %s; "
