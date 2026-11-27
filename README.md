@@ -112,7 +112,8 @@ set explicitly. For a dark-matter-only comparison, set
 >    ranges the theory block returns unity suppression, $S = 1$ (no feedback); the key
 >    `above_zmax: constant` instead clamps $S$ to its value at the model's zmax. Below
 >    the SP(k) floor, the suppression is clamped to its value at $z = 0.125$.
-> 2. A sample outside the parameter bounds gives a $`-\infty`$ posterior
+> 2. A failed feedback evaluation rejects the sample or raises an error.
+>    A sample outside the parameter bounds gives a $`-\infty`$ posterior
 >    and a warning. SP(k) also rejects a sample if its halo baryon fraction
 >    falls outside the fitted range or its suppression cannot be interpolated.
 >    These checks apply to the resulting factors even when individual

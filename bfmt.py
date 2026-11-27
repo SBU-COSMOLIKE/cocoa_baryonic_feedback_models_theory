@@ -453,12 +453,10 @@ class bfmt(Theory):
         elif self.baryon_model == 5:
             suppression_dict = self._calculate_bcemu2025(params_values_dict, z_int, k_int)
         else:
-            self.log.error(
-                "baryon_model=%d is invalid; must be 1 (pyspk), 2 (bcemu), 3 (flamingo), 4 (BACCOemu), or 5 (BCemu2025); "
-                "returning unity suppression",
-                self.baryon_model,
+            raise LoggedError(
+                self.log, "Invalid baryon_model=%d; choose one of %s",
+                self.baryon_model, AVAILABLE_BARYON_MODELS,
             )
-            suppression_dict = self._unity_suppression(z_int, k_int)
 
         # None signals a rejected sample (message already logged by
         # _reject_sample); returning False makes cobaya assign -inf to this
@@ -899,24 +897,14 @@ class bfmt(Theory):
                     return self._reject_sample(
                         f"BCEmu training-box violation at z={z_val:.3f}: {error}",
                     )
-                except Exception as e:
-                    self.log.error(
-                        "BCEmu model failed at z=%.3f: %s; "
-                        "using unity suppression for this redshift",
-                        z_val,
-                        str(e),
+                except Exception as error:
+                    return self._reject_sample(
+                        f"BCEmu model failed at z={z_val:.3f}: {error}",
                     )
-                    suppression_dict[z_val] = np.ones_like(k_arr)
-                    continue
 
-        except Exception as e:
-            # Catch-all: any other uncaught exception → graceful degradation
-            self.log.error(
-                "Uncaught exception in BCEmu calculation: %s; "
-                "returning unity suppression",
-                str(e),
-            )
-            return self._unity_suppression(z_arr, k_arr)
+        except Exception as error:
+            self.log.error("Unexpected BCEmu calculation error: %s", error)
+            raise
 
         return suppression_dict
 
@@ -994,23 +982,13 @@ class bfmt(Theory):
 
                     suppression_dict[z_val] = sup_interp
 
-                except Exception as e:
-                    self.log.error(
-                        "Flamingo model failed at z=%.3f: %s; "
-                        "using unity suppression for this redshift",
-                        z_val,
-                        str(e),
+                except Exception as error:
+                    return self._reject_sample(
+                        f"Flamingo model failed at z={z_val:.3f}: {error}",
                     )
-                    suppression_dict[z_val] = np.ones_like(k_arr)
-                    continue
-        except Exception as e:
-            # Catch-all: any other uncaught exception → graceful degradation
-            self.log.error(
-                "Uncaught exception in Flamingo calculation: %s; "
-                "returning unity suppression",
-                str(e),
-            )
-            return self._unity_suppression(z_arr, k_arr)
+        except Exception as error:
+            self.log.error("Unexpected Flamingo calculation error: %s", error)
+            raise
 
         return suppression_dict
 
@@ -1169,15 +1147,10 @@ class bfmt(Theory):
         for i_z, z_val in enumerate(z_arr):
             try:
                 k_emu, sup_emu = emu.get_boost(vals, z_val, q2=self.q2_bcemu25)
-            except Exception as e:
-                self.log.error(
-                    "BCemu2025 failed at z=%.3f: %s; "
-                    "using unity suppression for this redshift",
-                    z_val,
-                    str(e),
+            except Exception as error:
+                return self._reject_sample(
+                    f"BCemu2025 model failed at z={z_val:.3f}: {error}",
                 )
-                suppression_dict[z_val] = np.ones_like(k_arr)
-                continue
 
             interp_emu = interp1d(
                 np.log10(k_emu),
@@ -1196,17 +1169,6 @@ class bfmt(Theory):
             suppression_dict[z_val] = sup_interp
 
         return suppression_dict
-
-    def _unity_suppression(self, z_arr, k_arr):
-        """
-        Return unity suppression factors (no baryon feedback).
-
-        Used as a graceful fallback when baryon model computation fails.
-
-        Returns:
-            dict: {z_val: ones_array} for each requested redshift
-        """
-        return {z_val: np.ones_like(k_arr) for z_val in z_arr}
 
     def get_baryon_suppression(self):
         """
